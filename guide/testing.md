@@ -116,7 +116,8 @@ Networking suites (all under `test/unit/`): `test_net_protocol`,
 
 Persistence suites (all under `test/unit/`): `test_persist_flags`,
 `test_persist_codec`, `test_persist_contract` (the shared adapter contract,
-also run on the board by `tools/persist_nvs_smoke`), `test_persist_service`,
+also run on the board by `tools/persist_nvs_smoke` over NVS and by
+`tools/persist_sd_smoke` over microSD), `test_persist_service`,
 `test_persist_hostfile`.
 
 **PlatformIO configuration (relevant):**
@@ -127,9 +128,28 @@ also run on the board by `tools/persist_nvs_smoke`), `test_persist_service`,
   networking assertions run; `native_test` proves the flag-off contract.
 - **Persistence env:** `native_test_persistence` extends `native_test` with
   `PIXELROOT32_ENABLE_PERSISTENCE=1`, the same way; CI runs it as its own step.
+- **Partial present env:** `native_test_partial_present` extends `native_test` with
+  `PIXELROOT32_ENABLE_PARTIAL_PRESENT=1` and runs only `test_present_bands_static`:
+  the frames that must refuse the bands (a redrawn `LayerType::Static` tilemap
+  layer, a rebuilt static-layer cache) plus a positive control, a dynamic-only
+  frame that must band and still match the framebuffer. `native_test` proves the
+  flag-off contract, where `presentPartial()` is a no-op.
+- **SD storage:** `PIXELROOT32_ENABLE_SD_STORAGE` has no host env. It needs the
+  ESP32 target and the Arduino `SD` library, so its assertions run only on a
+  board with a FAT32 card, through `tools/persist_sd_smoke` (`pio test -e
+  smoke`). Its serial report (`pio run -e smoke -t upload`) also runs an
+  interactive hot swap: it asks for the card to be pulled and reinserted and
+  checks that `init()` mounts again without a reboot. Host builds only ever see
+  the flag off, and the adapter compiles to nothing there.
 - **Test framework:** Unity.
 - **Ignored tests:** `test_embedded` is excluded via `test_ignore` (embedded-only tests).
-- **Coverage:** Build uses `--coverage` and `-lgcov`; scripts are `scripts/coverage_win.py` (Windows) and `scripts/coverage_linux.py` (Linux). The previous single `coverage_check.py` has been replaced by these two platform-specific scripts.
+- **Coverage:** `scripts/platformio_native_coverage.py` adds `--coverage` to both
+  `BUILD_FLAGS` and `LINKFLAGS`, so every host links its own profiling runtime
+  (Apple's clang needs the explicit link flag). On non-Darwin hosts it also adds
+  `-lgcov`, because GCC and MinGW do not link it implicitly. Reports are produced
+  by `scripts/coverage_win.py` (Windows) and `scripts/coverage_linux.py` (Linux);
+  the previous single `coverage_check.py` has been replaced by these two
+  platform-specific scripts.
 
 ### Test File Naming
 
@@ -535,6 +555,34 @@ void test_performance_60fps(void) {
     TEST_ASSERT_GREATER_OR_EQUAL(60, scene.getFrameCount());
 }
 ```
+
+### Pixel Counter (decoded vs written)
+
+`PIXELROOT32_ENABLE_PIXEL_COUNTER` (default `0`) compiles a counter into every
+blit family: 1bpp, 2bpp and 4bpp sprites, plus any tilemap tile. It answers one
+question before a hot loop is changed: how many source pixels the inner loop
+examined (`decoded`) versus how many reached the framebuffer (`written`). The
+gap is the work a span clamp (P6) or an interior run table (P7) would remove.
+
+```bash
+pio test -e native_test_pixel_counter
+```
+
+`native_test` keeps the flag off and is where the flag-off contract lives: the
+hooks expand to `(void)` at the call site, so the released blit loops and the
+binary are unchanged (no counter symbols). The `test_pixel_counter` suite lives
+outside `test/unit` because it can only pass with the flag on; it pins the
+semantics on a 32x32 harness:
+
+- a clipped sprite keeps decoding the columns it cannot write,
+- a row span table narrows what is decoded, not only what is written,
+- tilemap tiles are attributed to `PixelSource::Tilemap`, never to the sprite
+  families.
+
+The API is `graphics/PixelCounter.h`: `resetPixelCounts()`,
+`getPixelCounts(PixelSource)` and `getTotalPixelCounts()`. Reset once per
+measured frame; the counters are plain 32-bit adds and exist only in this
+debug configuration.
 
 ---
 
